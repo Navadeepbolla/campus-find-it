@@ -89,9 +89,15 @@ docker compose up --build -d
 docker compose ps
 ```
 
-The backend applies Alembic migrations before starting FastAPI. Its `/health` endpoint checks PostgreSQL connectivity, and Compose waits for backend health before starting the frontend. Open `http://localhost:8080`; the API and Swagger docs are at `http://localhost:8000` and `http://localhost:8000/docs`.
+The backend applies Alembic migrations before starting FastAPI. Its `/health` endpoint checks PostgreSQL connectivity, and Compose waits for backend health before starting the frontend. After the services are healthy, create the first administrator with an approved institutional email:
 
-PostgreSQL persists in the `postgres_data` named volume inside Docker Desktop's local data disk. Inspect it with `docker volume inspect <compose-project>_postgres_data`. `docker compose down` stops services while preserving the database volume; do not add `-v` unless you intend to delete the local database.
+```sh
+docker compose exec backend python -m app.bootstrap_admin
+```
+
+This command prompts for the administrator's email, name, and password. Open `http://localhost:8080`; the API and Swagger docs are at `http://localhost:8000` and `http://localhost:8000/docs`.
+
+PostgreSQL persists in the `postgres_data` named volume inside Docker Desktop's local data disk. Inspect it with `docker volume inspect <compose-project>_postgres_data`. Stop services with `docker compose down`; this preserves the database volume. Do not add `-v` unless you intend to delete the local database.
 
 Image upload and private image storage are not implemented yet, so the application does not write report images to disk. Do not treat the database volume as image storage. Protect the Mac account and Docker data; do not publish local backups or forward these ports from a router.
 
