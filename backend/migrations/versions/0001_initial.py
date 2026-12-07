@@ -9,8 +9,11 @@ depends_on=None
 
 def upgrade():
     bind=op.get_bind()
-    Base.metadata.create_all(bind=bind)
+    # Keep the initial revision frozen so later revisions can introduce tables.
+    initial_tables=[Base.metadata.tables[name] for name in ('users','auth_otps','items','claims','audit_logs')]
+    Base.metadata.create_all(bind=bind,tables=initial_tables)
 
 def downgrade():
     bind=op.get_bind()
-    Base.metadata.drop_all(bind=bind)
+    initial_tables=[Base.metadata.tables[name] for name in ('users','auth_otps','items','claims','audit_logs')]
+    Base.metadata.drop_all(bind=bind,tables=initial_tables)

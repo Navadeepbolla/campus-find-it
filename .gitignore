@@ -16,8 +16,16 @@
 **/.pip-audit-cache/
 **/uploads/
 **/backups/
+**/storage/
+**/private-data/
 **/*.log
 **/*.bak
+**/*.dump
+**/*.backup
+**/*.pem
+**/*.key
+**/credentials.json
+**/service-account*.json
 **/*student-data*
 work/
 .DS_Store

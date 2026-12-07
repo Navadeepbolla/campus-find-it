@@ -7,6 +7,7 @@ Campus Find It is a role-aware lost-and-found web application for a college comm
 - Separate student, faculty, HOD, and admin sign-in portals.
 - Student registration with institutional email verification and a unique student ID in `##B81A####` format: two digits, literal `B81A`, then four letters or digits. IDs are stored uppercase; student sign-in is case-insensitive.
 - Argon2 password hashing, expiring single-use OTPs for email verification and password reset, cooldowns, and attempt limits.
+- Short-lived access tokens with rotating, hashed refresh sessions, replay detection, logout revocation, and password-reset session invalidation.
 - Admin-provisioned faculty, HOD, and student accounts; HOD accounts require a department.
 - Authenticated lost/found reports, student-private claim evidence, faculty/HOD/admin claim review, handover confirmation, and admin audit events.
 - HOD report and claim access limited by the HOD's assigned department in backend queries.
@@ -14,14 +15,14 @@ Campus Find It is a role-aware lost-and-found web application for a college comm
 
 ## Current feature boundaries
 
-The repository is a verified foundation, not the full AI-enabled scope. Image upload and storage, visual embeddings and AI matching, match notifications, WebSockets, QR handover receipts, refresh-token rotation, and full production analytics are **not implemented**. The API currently stores report text fields only. The interface does not display generated sample student data or claim that matches exist.
+The repository is a verified foundation, not the full AI-enabled scope. Image upload and private image storage, pretrained visual embeddings and AI matching, match notifications, WebSockets, QR handover receipts, in-app notification preferences, and full production analytics are **not implemented**. The API currently stores report text fields only. The interface does not display generated sample student data or claim that matches exist.
 
 Email OTP delivery depends on a real institutional SMTP relay; automated tests replace the mail sender with a local test double and do not send real email. Configure the institution's exact allowed email domain before enabling registration.
 
 ## Tech stack
 
 - Frontend: React 18, TypeScript, Vite, React Router, Axios.
-- Backend: Python 3.11, FastAPI, Pydantic Settings, SQLAlchemy, Alembic, PostgreSQL (`psycopg`) or local SQLite, Argon2, JWT.
+- Backend: Python 3.11, FastAPI, Pydantic Settings, SQLAlchemy, Alembic, local PostgreSQL (`psycopg`); SQLite is used only for isolated tests, Argon2, JWT.
 - CI: GitHub Actions with backend pytest/compile checks and frontend Node tests/typecheck/build.
 
 ## Local development

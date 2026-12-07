@@ -16,6 +16,8 @@ jobs:
       - run: pip install -r requirements.txt pip-audit
       - run: pip-audit -r requirements.txt
       - run: python -m compileall -q app tests migrations
+      - run: DATABASE_URL=sqlite:///./migration_ci.db alembic upgrade head
+      - run: DATABASE_URL=sqlite:///./migration_ci.db alembic current
       - run: pytest -q
   frontend:
     runs-on: ubuntu-latest

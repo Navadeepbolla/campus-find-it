@@ -125,6 +125,31 @@ def test_student_login_is_case_insensitive_and_each_role_authenticates(isolated_
         assert client.get('/auth/me',headers={'Authorization':f'Bearer {token}'}).json()['role']==role
 
 
+def test_refresh_tokens_rotate_and_reuse_revokes_sessions(isolated_api):
+    client,session_factory,_=isolated_api
+    add_user(session_factory,email='student@approved.example',role='student',student_id='23B81A4X9Z')
+    first=client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':'CorrectHorseBatteryStaple'}).json()
+    rotated=client.post('/auth/refresh',json={'refresh_token':first['refresh_token']})
+    assert rotated.status_code==200
+    assert client.get('/auth/me',headers={'Authorization':f"Bearer {first['access_token']}"}).status_code==401
+    assert client.get('/auth/me',headers={'Authorization':f"Bearer {rotated.json()['access_token']}"}).status_code==200
+    second=client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':'CorrectHorseBatteryStaple'}).json()
+    replay=client.post('/auth/refresh',json={'refresh_token':first['refresh_token']})
+    assert replay.status_code==401 and 'reuse' in replay.json()['detail'].lower()
+    assert client.post('/auth/refresh',json={'refresh_token':rotated.json()['refresh_token']}).status_code==401
+    assert client.post('/auth/refresh',json={'refresh_token':second['refresh_token']}).status_code==401
+
+
+def test_logout_revokes_refresh_token(isolated_api):
+    client,session_factory,_=isolated_api
+    add_user(session_factory,email='student@approved.example',role='student',student_id='23B81A4X9Z')
+    session=client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':'CorrectHorseBatteryStaple'}).json()
+    response=client.post('/auth/logout',json={'refresh_token':session['refresh_token']})
+    assert response.status_code==200
+    assert client.post('/auth/refresh',json={'refresh_token':session['refresh_token']}).status_code==401
+    assert client.get('/auth/me',headers={'Authorization':f"Bearer {session['access_token']}"}).status_code==401
+
+
 def test_registration_otp_password_reset_and_login(isolated_api):
     import re
     client,_,sent=isolated_api
@@ -135,11 +160,14 @@ def test_registration_otp_password_reset_and_login(isolated_api):
     verify_code=re.search(r'\b(\d{6})\b',sent[-1][2]).group(1)
     assert client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':payload['password']}).status_code==401
     assert client.post('/auth/register/verify',json={'email':payload['email'],'code':verify_code}).status_code==200
-    assert access_token(client,'23b81a4x9z')
+    previous_session=client.post('/auth/login',json={'identifier':'23b81a4x9z','password':payload['password']}).json()
+    assert previous_session['refresh_token']
     assert client.post('/auth/forgot-password',json={'email':payload['email']}).status_code==200
     reset_code=re.search(r'\b(\d{6})\b',sent[-1][2]).group(1)
     reset=client.post('/auth/reset-password',json={'email':payload['email'],'code':reset_code,'new_password':'AnotherCorrectHorseStaple'})
     assert reset.status_code==200
+    assert client.get('/auth/me',headers={'Authorization':f"Bearer {previous_session['access_token']}"}).status_code==401
+    assert client.post('/auth/refresh',json={'refresh_token':previous_session['refresh_token']}).status_code==401
     assert client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':payload['password']}).status_code==401
     assert access_token(client,'23B81A4X9Z','AnotherCorrectHorseStaple')
 

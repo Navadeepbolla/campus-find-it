@@ -18,10 +18,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker,
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')
     app_env: str = 'development'
-    database_url: str = 'sqlite:///./campus_lost_found.db'
+    database_url: str = 'postgresql+psycopg://campus:replace-with-local-password@localhost:5432/campus'
     jwt_secret: str = 'dev-only-secret-change-before-deployment-32b'
     jwt_issuer: str = 'campus-lost-found'
     access_token_minutes: int = 30
+    refresh_token_days: int = 14
     college_email_domains: str = ''
     smtp_host: str = ''
     smtp_port: int = 587
@@ -69,6 +70,7 @@ class User(Base):
     department: Mapped[Optional[str]]=mapped_column(String(100), nullable=True)
     verified: Mapped[bool]=mapped_column(Boolean, default=False)
     active: Mapped[bool]=mapped_column(Boolean, default=True)
+    session_version: Mapped[int]=mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime]=mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
 class OTP(Base):
     __tablename__='auth_otps'
@@ -114,6 +116,16 @@ class Audit(Base):
     detail: Mapped[str]=mapped_column(Text)
     created_at: Mapped[datetime]=mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
 
+class RefreshSession(Base):
+    __tablename__='refresh_sessions'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    user_id: Mapped[int]=mapped_column(ForeignKey('users.id'), index=True)
+    token_digest: Mapped[str]=mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime]=mapped_column(DateTime, index=True)
+    revoked_at: Mapped[Optional[datetime]]=mapped_column(DateTime, nullable=True)
+    replaced_by_id: Mapped[Optional[int]]=mapped_column(ForeignKey('refresh_sessions.id'), nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
 def db():
     s=SessionLocal()
     try: yield s
@@ -133,7 +145,7 @@ def send_email(to: str, subject: str, body: str):
             if cfg.smtp_use_tls: s.starttls(context=ssl.create_default_context())
             s.login(cfg.smtp_username,cfg.smtp_password); s.send_message(msg)
     except Exception as e: raise HTTPException(503, f'Email delivery failed: {type(e).__name__}')
-def otp_digest(code: str, email: str, purpose: str): return hashlib.sha256(f'{email.lower()}:{purpose}:{code}:{cfg.jwt_secret}'.encode()).hexdigest()
+def otp_digest(code: str, email: str, purpose: str): return hmac.new(cfg.jwt_secret.encode(),f'{email.lower()}:{purpose}:{code}'.encode(),hashlib.sha256).hexdigest()
 def issue_otp(s: Session, email: str, purpose: str):
     now=datetime.now(timezone.utc)
     recent=s.scalar(select(OTP).where(OTP.email==email, OTP.purpose==purpose).order_by(OTP.id.desc()))
@@ -159,6 +171,7 @@ class EmailIn(BaseModel): email: EmailStr
 class OTPIn(EmailIn): code: str=Field(pattern=r'^\d{6}$')
 class ResetIn(OTPIn): new_password: str=Field(min_length=10)
 class LoginIn(BaseModel): identifier: str=Field(min_length=3,max_length=320); password: str
+class RefreshIn(BaseModel): refresh_token: str=Field(min_length=32,max_length=200)
 class AdminUserIn(BaseModel): email: EmailStr; student_id: Optional[str]=None; name: str=Field(min_length=2,max_length=160); password: str=Field(min_length=12); role: Role; department: Optional[str]=Field(default=None,max_length=100)
 class ItemIn(BaseModel): kind: str=Field(pattern='^(lost|found)$'); title: str=Field(min_length=1,max_length=160); category: str=Field(min_length=1,max_length=80); description: str=Field(min_length=1,max_length=3000); location: str=Field(min_length=1,max_length=160); event_date: date
 class UserOut(BaseModel): id:int; email:str; student_id:Optional[str]; name:str; role:str; department:Optional[str]
@@ -169,14 +182,26 @@ def current_user(auth: HTTPAuthorizationCredentials=Depends(security), s: Sessio
     try: payload=jwt.decode(auth.credentials,cfg.jwt_secret,algorithms=['HS256'],issuer=cfg.jwt_issuer); uid=int(payload['sub'])
     except (JWTError,KeyError,ValueError): raise HTTPException(401,'Invalid or expired session.')
     user=s.get(User,uid)
-    if not user or not user.active: raise HTTPException(401,'Invalid or inactive account.')
+    if not user or not user.active or int(payload.get('sv',0))!=user.session_version: raise HTTPException(401,'Invalid or inactive account.')
+    session=s.get(RefreshSession,int(payload.get('sid',0)))
+    if not session or session.user_id!=user.id or session.revoked_at or session.expires_at.replace(tzinfo=timezone.utc)<=datetime.now(timezone.utc):
+        raise HTTPException(401,'Invalid or expired session.')
     return user
 def require(*roles):
     def dep(user:User=Depends(current_user)):
         if user.role not in roles: raise HTTPException(403,'Insufficient permissions.')
         return user
     return dep
-def token(user): return jwt.encode({'sub':str(user.id),'role':user.role,'iss':cfg.jwt_issuer,'iat':datetime.now(timezone.utc),'exp':datetime.now(timezone.utc)+timedelta(minutes=cfg.access_token_minutes)},cfg.jwt_secret,algorithm='HS256')
+def token(user,session_id): return jwt.encode({'sub':str(user.id),'role':user.role,'sv':user.session_version,'sid':session_id,'iss':cfg.jwt_issuer,'iat':datetime.now(timezone.utc),'exp':datetime.now(timezone.utc)+timedelta(minutes=cfg.access_token_minutes)},cfg.jwt_secret,algorithm='HS256')
+def refresh_digest(raw: str): return hashlib.sha256(raw.encode()).hexdigest()
+def issue_refresh(s: Session, user: User):
+    raw=secrets.token_urlsafe(48)
+    row=RefreshSession(user_id=user.id,token_digest=refresh_digest(raw),expires_at=datetime.now(timezone.utc)+timedelta(days=cfg.refresh_token_days))
+    s.add(row); s.flush()
+    return raw,row
+def token_pair(s: Session, user: User):
+    raw,session=issue_refresh(s,user); s.commit()
+    return {'access_token':token(user,session.id),'refresh_token':raw,'token_type':'bearer','user':UserOut.model_validate(user,from_attributes=True)}
 def audit(s,actor,action,detail): s.add(Audit(actor_id=actor.id if actor else None,action=action,detail=detail)); s.commit()
 
 app=FastAPI(title='Campus Lost & Found API',version='1.0.0')
@@ -205,7 +230,33 @@ def login(x:LoginIn,s:Session=Depends(db)):
     else:
         user=s.scalar(select(User).where(User.email==ident.lower()))
     if not user or not pwd.verify(x.password,user.password_hash) or not user.verified or not user.active: raise HTTPException(401,'Invalid credentials or account not activated.')
-    audit(s,user,'login',''); return {'access_token':token(user),'token_type':'bearer','user':UserOut.model_validate(user,from_attributes=True)}
+    audit(s,user,'login',''); return token_pair(s,user)
+@app.post('/auth/refresh')
+def refresh(x:RefreshIn,s:Session=Depends(db)):
+    now=datetime.now(timezone.utc)
+    row=s.scalar(select(RefreshSession).where(RefreshSession.token_digest==refresh_digest(x.refresh_token)).with_for_update())
+    if not row: raise HTTPException(401,'Invalid or expired session.')
+    if row.revoked_at:
+        s.query(RefreshSession).filter(RefreshSession.user_id==row.user_id,RefreshSession.revoked_at.is_(None)).update({RefreshSession.revoked_at:now},synchronize_session=False)
+        s.commit()
+        raise HTTPException(401,'Session reuse detected. Sign in again.')
+    if row.expires_at.replace(tzinfo=timezone.utc)<=now:
+        row.revoked_at=now; s.commit(); raise HTTPException(401,'Invalid or expired session.')
+    user=s.get(User,row.user_id)
+    if not user or not user.active or not user.verified:
+        row.revoked_at=now; s.commit(); raise HTTPException(401,'Invalid or inactive account.')
+    row.revoked_at=now
+    raw,new_row=issue_refresh(s,user)
+    row.replaced_by_id=new_row.id
+    s.commit()
+    return {'access_token':token(user,new_row.id),'refresh_token':raw,'token_type':'bearer','user':UserOut.model_validate(user,from_attributes=True)}
+@app.post('/auth/logout')
+def logout(x:RefreshIn,s:Session=Depends(db)):
+    # Possession of the unguessable refresh token is the revocation credential, so logout
+    # remains effective even when the short-lived access token has already expired.
+    row=s.scalar(select(RefreshSession).where(RefreshSession.token_digest==refresh_digest(x.refresh_token)))
+    if row and not row.revoked_at: row.revoked_at=datetime.now(timezone.utc); s.commit()
+    return {'message':'Signed out.'}
 @app.post('/auth/forgot-password')
 def forgot(x:EmailIn,s:Session=Depends(db)):
     email=str(x.email).lower(); user=s.scalar(select(User).where(User.email==email))
@@ -218,7 +269,10 @@ def forgot(x:EmailIn,s:Session=Depends(db)):
 def reset(x:ResetIn,s:Session=Depends(db)):
     email=str(x.email).lower(); verify_otp(s,email,'reset',x.code); user=s.scalar(select(User).where(User.email==email))
     if not user: raise HTTPException(400,'Unable to complete password reset.')
-    user.password_hash=pwd.hash(x.new_password); s.commit(); audit(s,user,'password_reset','');
+    user.password_hash=pwd.hash(x.new_password)
+    user.session_version+=1
+    s.query(RefreshSession).filter(RefreshSession.user_id==user.id,RefreshSession.revoked_at.is_(None)).update({RefreshSession.revoked_at:datetime.now(timezone.utc)},synchronize_session=False)
+    s.commit(); audit(s,user,'password_reset','');
     try: send_email(email,'Password changed',f'Hello {user.name}, your password was changed. Contact support if this was not you.')
     except HTTPException: pass
     return {'message':'Password updated. Sign in with your new password.'}
