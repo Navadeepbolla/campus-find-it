@@ -60,22 +60,46 @@ Email OTP delivery depends on a real institutional SMTP relay; automated tests r
 
 ## Local Docker deployment
 
-Docker Compose runs PostgreSQL, the API, and the static frontend on the same machine. Host ports bind to `127.0.0.1` only; this prevents network clients from reaching the local application by default.
+Docker Compose runs PostgreSQL, the API, and the static frontend on the same machine. Host ports bind to `127.0.0.1` only; PostgreSQL has no published host port.
+
+On macOS, install and launch Docker Desktop from Docker's official Apple silicon or Intel installer. In a new Terminal window, make Docker Desktop's bundled CLI, credential helper, and Compose plugin available for the current shell:
 
 ```sh
-cp backend/.env.example backend/.env
-# Edit backend/.env with a unique JWT_SECRET and institution settings.
-export POSTGRES_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-docker compose up --build
+export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
+export DOCKER_CLI_PLUGIN_EXTRA_DIRS="/Applications/Docker.app/Contents/Resources/cli-plugins"
+docker --version
+docker compose version
 ```
 
-Open `http://localhost:8080`. PostgreSQL data persists in a local Docker volume. Protect the host account and its Docker data. Do not expose the database port, publish local uploads/backups, or forward these ports from a router.
+From the repository root, create local configuration only when it does not already exist. This preserves existing local secrets:
+
+```sh
+if [ ! -f .env ]; then cp .env.example .env; fi
+if [ ! -f backend/.env ]; then cp backend/.env.example backend/.env; fi
+chmod 600 .env backend/.env
+```
+
+Edit `.env` and `backend/.env` before starting. Set unique local `POSTGRES_PASSWORD` and `JWT_SECRET` values. Set `COLLEGE_EMAIL_DOMAINS` only to the institution's confirmed domain; configure SMTP only with valid institutional credentials. Registration and email OTP delivery are unavailable until those settings are supplied.
+
+Validate the Compose configuration and start the services:
+
+```sh
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+```
+
+The backend applies Alembic migrations before starting FastAPI. Its `/health` endpoint checks PostgreSQL connectivity, and Compose waits for backend health before starting the frontend. Open `http://localhost:8080`; the API and Swagger docs are at `http://localhost:8000` and `http://localhost:8000/docs`.
+
+PostgreSQL persists in the `postgres_data` named volume inside Docker Desktop's local data disk. Inspect it with `docker volume inspect <compose-project>_postgres_data`. `docker compose down` stops services while preserving the database volume; do not add `-v` unless you intend to delete the local database.
+
+Image upload and private image storage are not implemented yet, so the application does not write report images to disk. Do not treat the database volume as image storage. Protect the Mac account and Docker data; do not publish local backups or forward these ports from a router.
 
 ## Privacy and hosting boundary
 
 - `.env` files, SQLite files, uploads, backups, logs, caches, dependencies, and build output are excluded from Git.
 - `.env.example` contains placeholders only. Never commit real accounts, student IDs, reports, claims, database files, uploaded images, or secrets.
-- API endpoints that return user, report, claim, or audit data require a bearer token; privileged routes also check roles. `/health` reports configuration booleans only.
+- API endpoints that return user, report, claim, or audit data require a bearer token; privileged routes also check roles. `/health` runs a database connectivity check and reports only service status and non-sensitive configuration booleans; Compose uses it for backend readiness.
 - The requested deployment target keeps student records on the user's own local system. This repository does not deploy a cloud database or copy records to cloud storage. A remote frontend/backend that needs to read the local database would require a separately reviewed, secured connectivity design; no live remote deployment is configured here.
 - Set `APP_ENV=production` for any production-mode API. It rejects the development JWT secret, short secrets, SQLite databases, missing institutional domains, and localhost CORS origins. Production deployment still needs a privacy-approved data location and operational review.
 

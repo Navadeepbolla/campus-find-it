@@ -5,11 +5,25 @@ import pytest
 
 client=TestClient(app)
 
-def test_health_reports_configuration_without_secrets():
+def test_health_reports_database_and_configuration_without_secrets(monkeypatch):
+    from sqlalchemy import create_engine
+    engine=create_engine('sqlite://')
+    monkeypatch.setattr('app.main.engine',engine)
     r=client.get('/health')
     assert r.status_code==200
-    assert 'status' in r.json()
+    assert r.json()['status']=='ok'
+    assert r.json()['database']=='ok'
     assert 'smtp_password' not in r.json()
+    engine.dispose()
+
+
+def test_health_fails_when_database_is_unavailable(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import SQLAlchemyError
+    class BrokenEngine:
+        def connect(self): raise SQLAlchemyError('connection failed')
+    monkeypatch.setattr('app.main.engine',BrokenEngine())
+    assert client.get('/health').status_code==503
 
 def test_production_settings_fail_closed_without_secure_values():
     from app.main import Settings

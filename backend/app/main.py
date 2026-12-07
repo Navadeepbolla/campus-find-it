@@ -12,7 +12,7 @@ from jwt.exceptions import InvalidTokenError as JWTError
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pwdlib import PasswordHash
-from sqlalchemy import create_engine, String, Integer, Boolean, DateTime, Text, ForeignKey, select
+from sqlalchemy import create_engine, String, Integer, Boolean, DateTime, Text, ForeignKey, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
 class Settings(BaseSettings):
@@ -207,7 +207,13 @@ def audit(s,actor,action,detail): s.add(Audit(actor_id=actor.id if actor else No
 app=FastAPI(title='Campus Lost & Found API',version='1.0.0')
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in cfg.cors_origins.split(',') if x.strip()],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 @app.get('/health')
-def health(): return {'status':'ok','email_domains_configured':bool(domains()),'smtp_configured':bool(cfg.smtp_host and cfg.smtp_from_email)}
+def health():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text('SELECT 1'))
+    except Exception:
+        raise HTTPException(503, 'Database unavailable.')
+    return {'status':'ok','database':'ok','email_domains_configured':bool(domains()),'smtp_configured':bool(cfg.smtp_host and cfg.smtp_from_email)}
 @app.post('/auth/register')
 def register(x:RegisterIn,s:Session=Depends(db)):
     check_domain(str(x.email))
