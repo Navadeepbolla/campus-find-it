@@ -132,6 +132,15 @@ def db():
     finally: s.close()
 
 def domains(): return domains_from(cfg.college_email_domains)
+def valid_student_email(email: str, student_id: str) -> bool:
+    """Student addresses encode the exact roll number and fixed CVR domain."""
+    match = re.fullmatch(r'([0-9]{2}B81A[A-Za-z0-9]{4})@cvr\.ac\.in', email, re.IGNORECASE)
+    return bool(match and match.group(1).casefold() == student_id.casefold())
+
+def require_student_email(email: str, student_id: str):
+    if not valid_student_email(email, student_id):
+        raise HTTPException(400, 'Student email must match the student ID in the format XXB81AXXXX@cvr.ac.in.')
+
 def check_domain(email: str):
     allowed=domains()
     if not allowed or email.rsplit('@',1)[-1].lower() not in allowed:
@@ -166,7 +175,18 @@ def verify_otp(s: Session,email: str,purpose: str,code: str):
 
 pwd=PasswordHash.recommended()
 STUDENT_ID_PATTERN=r'^[0-9]{2}B81A[A-Za-z0-9]{4}$'
-class RegisterIn(BaseModel): email: EmailStr; student_id: str=Field(pattern=STUDENT_ID_PATTERN); name: str=Field(min_length=2,max_length=160); password: str=Field(min_length=10)
+class RegisterIn(BaseModel):
+    email: EmailStr
+    student_id: str=Field(pattern=STUDENT_ID_PATTERN)
+    name: str=Field(min_length=2,max_length=160)
+    password: str=Field(min_length=10)
+
+    @model_validator(mode='after')
+    def validate_student_email(self):
+        if not valid_student_email(str(self.email), self.student_id):
+            raise ValueError('Student email must match the student ID in the format XXB81AXXXX@cvr.ac.in.')
+        return self
+
 class EmailIn(BaseModel): email: EmailStr
 class OTPIn(EmailIn): code: str=Field(pattern=r'^\d{6}$')
 class ResetIn(OTPIn): new_password: str=Field(min_length=10)
@@ -216,7 +236,6 @@ def health():
     return {'status':'ok','database':'ok','email_domains_configured':bool(domains()),'smtp_configured':bool(cfg.smtp_host and cfg.smtp_from_email)}
 @app.post('/auth/register')
 def register(x:RegisterIn,s:Session=Depends(db)):
-    check_domain(str(x.email))
     student_id=x.student_id.upper()
     if s.scalar(select(User).where(User.email==str(x.email).lower())) or s.scalar(select(User).where(User.student_id==student_id)): return {'message':'If eligible, a verification code will be sent.'}
     user=User(email=str(x.email).lower(),student_id=student_id,name=x.name,password_hash=pwd.hash(x.password),role='student',verified=False,active=False); s.add(user); s.commit()
@@ -225,7 +244,9 @@ def register(x:RegisterIn,s:Session=Depends(db)):
     audit(s,user,'registration_started','student'); return {'message':'If eligible, a verification code will be sent.'}
 @app.post('/auth/register/verify')
 def register_verify(x:OTPIn,s:Session=Depends(db)):
-    email=str(x.email).lower(); verify_otp(s,email,'verify',x.code); user=s.scalar(select(User).where(User.email==email))
+    email=str(x.email).lower(); user=s.scalar(select(User).where(User.email==email))
+    if user and user.role=='student': require_student_email(email,user.student_id or '')
+    verify_otp(s,email,'verify',x.code)
     if not user: raise HTTPException(400,'Unable to complete verification.')
     user.verified=True; user.active=True; s.commit(); audit(s,user,'email_verified',''); return {'message':'Email verified. You can now sign in.'}
 @app.post('/auth/login')
@@ -267,13 +288,16 @@ def logout(x:RefreshIn,s:Session=Depends(db)):
 def forgot(x:EmailIn,s:Session=Depends(db)):
     email=str(x.email).lower(); user=s.scalar(select(User).where(User.email==email))
     if user and user.verified and user.active:
+        if user.role=='student': require_student_email(email,user.student_id or '')
         try: issue_otp(s,email,'reset')
         except HTTPException as e:
             if e.status_code!=429: raise
     return {'message':'If the account is eligible, a reset code will be sent.'}
 @app.post('/auth/reset-password')
 def reset(x:ResetIn,s:Session=Depends(db)):
-    email=str(x.email).lower(); verify_otp(s,email,'reset',x.code); user=s.scalar(select(User).where(User.email==email))
+    email=str(x.email).lower(); user=s.scalar(select(User).where(User.email==email))
+    if user and user.role=='student': require_student_email(email,user.student_id or '')
+    verify_otp(s,email,'reset',x.code)
     if not user: raise HTTPException(400,'Unable to complete password reset.')
     user.password_hash=pwd.hash(x.new_password)
     user.session_version+=1
@@ -288,8 +312,9 @@ def me(user:User=Depends(current_user)): return user
 def create_user(x:AdminUserIn,s:Session=Depends(db),admin:User=Depends(require('admin'))):
     if x.role=='hod' and not x.department: raise HTTPException(400,'HOD requires a department.')
     if x.role=='student' and (not x.student_id or not re.fullmatch(STUDENT_ID_PATTERN,x.student_id,re.IGNORECASE)): raise HTTPException(400,'Student ID must match ##B81A#### (last four characters alphanumeric).')
+    if x.role=='student': require_student_email(str(x.email),x.student_id or '')
     if x.role!='student' and x.student_id: raise HTTPException(400,'Student ID is only valid for student accounts.')
-    check_domain(str(x.email))
+    if x.role!='student': check_domain(str(x.email))
     if s.scalar(select(User).where(User.email==str(x.email).lower())): raise HTTPException(409,'Account already exists.')
     if x.student_id and s.scalar(select(User).where(User.student_id==x.student_id.upper())): raise HTTPException(409,'Student ID is already assigned.')
     user=User(email=str(x.email).lower(),student_id=x.student_id.upper() if x.student_id else None,name=x.name,password_hash=pwd.hash(x.password),role=x.role.value,department=x.department,verified=True,active=True); s.add(user); s.commit(); audit(s,admin,'user_created',f'{user.role}:{user.email}'); return {'id':user.id,'role':user.role}

@@ -5,7 +5,7 @@ Campus Find It is a role-aware lost-and-found web application for a college comm
 ## Implemented features
 
 - Separate student, faculty, HOD, and admin sign-in portals.
-- Student registration with institutional email verification and a unique student ID in `##B81A####` format: two digits, literal `B81A`, then four letters or digits. IDs are stored uppercase; student sign-in is case-insensitive.
+- Student registration requires an email matching the registered ID exactly in the form `XXB81AXXXX@cvr.ac.in`: two digits, `B81A`, four letters or digits, and the fixed `cvr.ac.in` domain. ID and email comparisons ignore case; IDs and stored emails are normalized to uppercase and lowercase respectively. Faculty, HOD, and Admin addresses follow the separately configured institutional domain policy.
 - Argon2 password hashing, expiring single-use OTPs for email verification and password reset, cooldowns, and attempt limits.
 - Short-lived access tokens with rotating, hashed refresh sessions, replay detection, logout revocation, and password-reset session invalidation.
 - Admin-provisioned faculty, HOD, and student accounts; HOD accounts require a department.
@@ -17,7 +17,7 @@ Campus Find It is a role-aware lost-and-found web application for a college comm
 
 The repository is a verified foundation, not the full AI-enabled scope. Image upload and private image storage, pretrained visual embeddings and AI matching, match notifications, WebSockets, QR handover receipts, in-app notification preferences, and full production analytics are **not implemented**. The API currently stores report text fields only. The interface does not display generated sample student data or claim that matches exist.
 
-Email OTP delivery depends on a real institutional SMTP relay; automated tests replace the mail sender with a local test double and do not send real email. Configure the institution's exact allowed email domain before enabling registration.
+Email OTP delivery depends on a real institutional SMTP relay; automated tests replace the mail sender with a local test double and do not send real email. Student email addresses are restricted to the exact `cvr.ac.in` format above. Configure the institution's confirmed allowed email domain for staff accounts and real SMTP credentials before enabling production OTP delivery.
 
 ## Tech stack
 
@@ -37,7 +37,7 @@ Email OTP delivery depends on a real institutional SMTP relay; automated tests r
    cp .env.example .env
    ```
 
-2. Edit `backend/.env`. Set a unique random `JWT_SECRET`, the institution's confirmed `COLLEGE_EMAIL_DOMAINS`, and SMTP settings if you want email OTPs to be delivered. Keep this file private; it is ignored by Git.
+2. Edit `backend/.env`. Set a unique random `JWT_SECRET`, the institution's confirmed `COLLEGE_EMAIL_DOMAINS` for staff accounts, and SMTP settings if you want email OTPs to be delivered. Student addresses must independently match the fixed CVR format. Keep this file private; it is ignored by Git.
 
 3. Initialize the local database and start the API:
 
@@ -79,7 +79,7 @@ if [ ! -f backend/.env ]; then cp backend/.env.example backend/.env; fi
 chmod 600 .env backend/.env
 ```
 
-Edit `.env` and `backend/.env` before starting. Set unique local `POSTGRES_PASSWORD` and `JWT_SECRET` values. Set `COLLEGE_EMAIL_DOMAINS` only to the institution's confirmed domain; configure SMTP only with valid institutional credentials. Registration and email OTP delivery are unavailable until those settings are supplied.
+Edit `.env` and `backend/.env` before starting. Set unique local `POSTGRES_PASSWORD` and `JWT_SECRET` values. Set `COLLEGE_EMAIL_DOMAINS` only to the institution's confirmed domain for faculty, HOD, and admin provisioning; configure SMTP only with valid institutional credentials. Student signup validates the fixed `XXB81AXXXX@cvr.ac.in` address-to-ID mapping. OTP registration and recovery require SMTP delivery to be configured.
 
 Validate the Compose configuration and start the services:
 
@@ -115,4 +115,4 @@ From `backend`: `.venv/bin/pytest -q` and `python -m compileall -q app tests mig
 
 From `frontend`: `npm test`, `npm run typecheck`, and `npm run build`.
 
-The tests cover student ID validation and case-insensitive login, mocked registration/reset OTP flows, authentication for all roles, API permission checks, HOD department scoping, claim evidence privacy, claim review and recovery, and production settings validation. They do not verify external SMTP delivery, deployed services, image upload, AI matching, or notifications because those integrations are not implemented/configured.
+The tests cover student ID and matching `cvr.ac.in` email validation (including case-insensitive matching), mocked registration/reset OTP flows, authentication for all roles, API permission checks, HOD department scoping, claim evidence privacy, claim review and recovery, and production settings validation. They do not verify external SMTP delivery, deployed services, image upload, AI matching, or notifications because those integrations are not implemented/configured.

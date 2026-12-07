@@ -32,14 +32,9 @@ def test_production_settings_fail_closed_without_secure_values():
     configured=Settings(app_env='production',jwt_secret='a'*40,database_url='postgresql+psycopg://localhost/db',college_email_domains='college.example',cors_origins='https://campus.example')
     assert configured.app_env=='production'
 
-def test_public_registration_rejects_unapproved_email_domain():
-    prior=cfg.college_email_domains
-    cfg.college_email_domains='approved.example'
-    try:
-        r=client.post('/auth/register',json={'email':'person@gmail.com','student_id':'23B81A4X9Z','name':'Example Person','password':'CorrectHorseBatteryStaple'})
-        assert r.status_code==400
-    finally:
-        cfg.college_email_domains=prior
+def test_public_registration_rejects_student_email_not_bound_to_id():
+    r=client.post('/auth/register',json={'email':'24B81A4X9Z@cvr.ac.in','student_id':'23B81A4X9Z','name':'Example Person','password':'CorrectHorseBatteryStaple'})
+    assert r.status_code==422
 
 def test_admin_api_rejects_anonymous_access():
     r=client.get('/admin/users')
@@ -53,8 +48,10 @@ def test_hod_api_rejects_anonymous_access():
 def test_student_id_format_is_enforced():
     from app.main import RegisterIn
     import pytest
-    valid={'email':'person@approved.example','student_id':'23B81A4X9Z','name':'Example Person','password':'CorrectHorseBatteryStaple'}
+    valid={'email':'23b81a4x9z@CVR.ac.in','student_id':'23B81A4X9Z','name':'Example Person','password':'CorrectHorseBatteryStaple'}
     assert RegisterIn(**valid).student_id=='23B81A4X9Z'
+    for email in ['person@cvr.ac.in','23B81A4X9Z@gmail.com','24B81A4X9Z@cvr.ac.in','23B81A4X9Z@other.ac.in']:
+        with pytest.raises(Exception): RegisterIn(**{**valid,'email':email})
     for invalid in ['2B81A4X9Z','23B81A4X','23C81A4X9Z','23B81A4-9Z']:
         with pytest.raises(Exception): RegisterIn(**{**valid,'student_id':invalid})
 
@@ -71,7 +68,7 @@ def test_student_can_sign_in_with_roll_number():
         try: yield session
         finally: session.close()
     with TestingSession() as session:
-        session.add(User(email='student@approved.example',student_id='23B81A4X9Z',name='Student',password_hash=pwd.hash('CorrectHorseBatteryStaple'),role='student',verified=True,active=True))
+        session.add(User(email='23b81a4x9z@cvr.ac.in',student_id='23B81A4X9Z',name='Student',password_hash=pwd.hash('CorrectHorseBatteryStaple'),role='student',verified=True,active=True))
         session.commit()
     app.dependency_overrides[db_dependency]=override_db
     try:
@@ -129,7 +126,7 @@ def access_token(client, identifier, password='CorrectHorseBatteryStaple'):
 
 def test_student_login_is_case_insensitive_and_each_role_authenticates(isolated_api):
     client,session_factory,_=isolated_api
-    add_user(session_factory,email='student@approved.example',role='student',student_id='23B81A4X9Z')
+    add_user(session_factory,email='23b81a4x9z@cvr.ac.in',role='student',student_id='23B81A4X9Z')
     for role in ('faculty','hod','admin'):
         add_user(session_factory,email=f'{role}@approved.example',role=role,department='Engineering' if role=='hod' else None)
     token=access_token(client,'23b81a4x9z')
@@ -141,7 +138,7 @@ def test_student_login_is_case_insensitive_and_each_role_authenticates(isolated_
 
 def test_refresh_tokens_rotate_and_reuse_revokes_sessions(isolated_api):
     client,session_factory,_=isolated_api
-    add_user(session_factory,email='student@approved.example',role='student',student_id='23B81A4X9Z')
+    add_user(session_factory,email='23b81a4x9z@cvr.ac.in',role='student',student_id='23B81A4X9Z')
     first=client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':'CorrectHorseBatteryStaple'}).json()
     rotated=client.post('/auth/refresh',json={'refresh_token':first['refresh_token']})
     assert rotated.status_code==200
@@ -156,7 +153,7 @@ def test_refresh_tokens_rotate_and_reuse_revokes_sessions(isolated_api):
 
 def test_logout_revokes_refresh_token(isolated_api):
     client,session_factory,_=isolated_api
-    add_user(session_factory,email='student@approved.example',role='student',student_id='23B81A4X9Z')
+    add_user(session_factory,email='23b81a4x9z@cvr.ac.in',role='student',student_id='23B81A4X9Z')
     session=client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':'CorrectHorseBatteryStaple'}).json()
     response=client.post('/auth/logout',json={'refresh_token':session['refresh_token']})
     assert response.status_code==200
@@ -167,10 +164,14 @@ def test_logout_revokes_refresh_token(isolated_api):
 def test_registration_otp_password_reset_and_login(isolated_api):
     import re
     client,_,sent=isolated_api
-    payload={'email':'student@approved.example','student_id':'23B81A4x9z','name':'Test Student','password':'CorrectHorseBatteryStaple'}
+    payload={'email':'23B81a4x9z@CVR.ac.in','student_id':'23B81A4x9z','name':'Test Student','password':'CorrectHorseBatteryStaple'}
     response=client.post('/auth/register',json=payload)
     assert response.status_code==200
-    assert sent[-1][0]=='student@approved.example'
+    assert sent[-1][0]=='23b81a4x9z@cvr.ac.in'
+    # Re-registering with different casing must not create a second account or OTP.
+    duplicate=client.post('/auth/register',json={**payload,'email':'23B81A4X9Z@CVR.AC.IN','student_id':'23B81A4X9Z'})
+    assert duplicate.status_code==200
+    assert len(sent)==1
     verify_code=re.search(r'\b(\d{6})\b',sent[-1][2]).group(1)
     assert client.post('/auth/login',json={'identifier':'23B81A4X9Z','password':payload['password']}).status_code==401
     assert client.post('/auth/register/verify',json={'email':payload['email'],'code':verify_code}).status_code==200
@@ -188,7 +189,7 @@ def test_registration_otp_password_reset_and_login(isolated_api):
 
 def test_admin_and_hod_permissions_are_enforced_by_api(isolated_api):
     client,session_factory,_=isolated_api
-    add_user(session_factory,email='student@approved.example',role='student',student_id='23B81A4X9Z',department='Engineering')
+    add_user(session_factory,email='23b81a4x9z@cvr.ac.in',role='student',student_id='23B81A4X9Z',department='Engineering')
     add_user(session_factory,email='hod@approved.example',role='hod',department='Engineering')
     add_user(session_factory,email='other-hod@approved.example',role='hod',department='Arts')
     add_user(session_factory,email='admin@approved.example',role='admin')
@@ -205,10 +206,10 @@ def test_admin_and_hod_permissions_are_enforced_by_api(isolated_api):
 
 def test_claim_evidence_stays_private_and_recovery_workflow_completes(isolated_api):
     client,session_factory,_=isolated_api
-    add_user(session_factory,email='owner@approved.example',role='student',student_id='23B81A4X9Z',department='Engineering')
-    add_user(session_factory,email='claimant@approved.example',role='student',student_id='24B81A4X9Z',department='Engineering')
+    add_user(session_factory,email='23b81a4x9z@cvr.ac.in',role='student',student_id='23B81A4X9Z',department='Engineering')
+    add_user(session_factory,email='24b81a4x9z@cvr.ac.in',role='student',student_id='24B81A4X9Z',department='Engineering')
     add_user(session_factory,email='faculty@approved.example',role='faculty',department='Engineering')
-    add_user(session_factory,email='outsider@approved.example',role='student',student_id='25B81A4X9Z',department='Arts')
+    add_user(session_factory,email='25b81a4x9z@cvr.ac.in',role='student',student_id='25B81A4X9Z',department='Arts')
     owner=access_token(client,'23B81A4X9Z')
     claimant=access_token(client,'24B81A4X9Z')
     outsider=access_token(client,'25B81A4X9Z')
@@ -226,9 +227,9 @@ def test_claim_evidence_stays_private_and_recovery_workflow_completes(isolated_a
 
 def test_hod_can_only_see_department_reports_and_claims(isolated_api):
     client,session_factory,_=isolated_api
-    add_user(session_factory,email='eng@approved.example',role='student',student_id='23B81A4X9Z',department='Engineering')
-    add_user(session_factory,email='arts@approved.example',role='student',student_id='24B81A4X9Z',department='Arts')
-    add_user(session_factory,email='eng-claimant@approved.example',role='student',student_id='26B81A4X9Z',department='Engineering')
+    add_user(session_factory,email='23b81a4x9z@cvr.ac.in',role='student',student_id='23B81A4X9Z',department='Engineering')
+    add_user(session_factory,email='24b81a4x9z@cvr.ac.in',role='student',student_id='24B81A4X9Z',department='Arts')
+    add_user(session_factory,email='26b81a4x9z@cvr.ac.in',role='student',student_id='26B81A4X9Z',department='Engineering')
     add_user(session_factory,email='eng-hod@approved.example',role='hod',department='Engineering')
     eng=access_token(client,'23B81A4X9Z')
     arts=access_token(client,'24B81A4X9Z')
